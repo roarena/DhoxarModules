@@ -29,6 +29,9 @@ local M = ns.Warrior:AddFeature({
         reminders = { shout = true, overpower = true, revenge = true, execute = true, victoryrush = true, whirlwind = true, bloodthirst = true },
         -- Show Overpower after a dodge in any stance, not only Battle Stance.
         overpowerAnyStance = true,
+        -- Reminders shown as spell alerts instead of icons, and their size.
+        spellAlerts = { execute = false, bloodthirst = false },
+        spellAlertScale = 1,
     },
     legacy = { addon = "SimpleWarriorReminders", savedVariable = "SimpleWarriorRemindersDB" },
 })
@@ -801,6 +804,52 @@ local function SetReminderShown(f, show)
     end
 end
 
+-- Spell alerts: Execute and Bloodthirst can show as the game-style glowing
+-- art around the character instead of their icons (off by default).
+-- Execute on both sides, Bloodthirst above, so both can be up at once.
+-- The art is the game's own, by file id (the client doesn't resolve these by
+-- name): textures/spellactivationoverlays/sudden_death.blp = 449493,
+-- blood_surge.blp = 449487 (ids from the wowdev/wow-listfile list).
+local SPELL_ALERT_ART = {
+    execute = { texture = 449493, position = "sides" },
+    bloodthirst = { texture = 449487, position = "top" },
+}
+local spellAlerts = {}
+local previewUntil = 0
+
+local function IsSpellAlertStyle(key)
+    local styles = M.db.spellAlerts
+    return type(styles) == "table" and styles[key] == true
+end
+
+local function SpellAlertScale()
+    return math.max(0.5, math.min(1.5, tonumber(M.db.spellAlertScale) or 1))
+end
+
+local function GetSpellAlert(key)
+    if not spellAlerts[key] and ns.SpellAlerts then
+        spellAlerts[key] = ns.SpellAlerts.New(SPELL_ALERT_ART[key])
+        ns.SpellAlerts.SetScale(SpellAlertScale())
+    end
+    return spellAlerts[key]
+end
+
+-- Shows a reminder as its icon or as its spell alert, per the user's choice.
+local function ShowReminder(key, icon, ready)
+    if SPELL_ALERT_ART[key] and IsSpellAlertStyle(key) then
+        SetReminderShown(icon, false)
+        local alert = GetSpellAlert(key)
+        if alert then alert:SetShown(ready or GetTime() < previewUntil) end
+    else
+        if spellAlerts[key] then spellAlerts[key]:SetShown(false) end
+        SetReminderShown(icon, ready)
+    end
+end
+
+local function HideSpellAlerts()
+    for _, alert in pairs(spellAlerts) do alert:SetShown(false) end
+end
+
 -- Battle Shout icon: shown when the buff is missing, or with a countdown
 -- during its last SHOUT_WARNING_SECONDS.
 local function UpdateShoutIcon()
@@ -843,10 +892,10 @@ local function UpdateVisibility()
     procIcon.icon:SetDesaturated(wrongStance == true)
     procIcon.icon:SetAlpha(wrongStance and 0.7 or 1)
     if ready then procIcon.marchBorder:SetShown(not wrongStance) end
-    SetReminderShown(executeIcon, inCombat and IsReactiveReady(EXECUTE))
+    ShowReminder("execute", executeIcon, inCombat and IsReactiveReady(EXECUTE))
     SetReminderShown(victoryRushIcon, inCombat and IsReactiveReady(VICTORY_RUSH))
     SetReminderShown(whirlwindIcon, inCombat and IsReactiveReady(WHIRLWIND))
-    SetReminderShown(bloodthirstIcon, inCombat and IsReactiveReady(BLOODTHIRST))
+    ShowReminder("bloodthirst", bloodthirstIcon, inCombat and IsReactiveReady(BLOODTHIRST))
 end
 
 local function EnterUnlockMode(silent)
@@ -861,6 +910,7 @@ local function EnterUnlockMode(silent)
     end
     unlocked = true
     shoutIcon.cdTicker:Hide()
+    HideSpellAlerts()
     for _, f in ipairs(ICONS) do
         f:EnableMouse(true)
         f.icon:SetDesaturated(false)
@@ -868,7 +918,8 @@ local function EnterUnlockMode(silent)
         f.marchBorder:Hide()
         f.editPanel:Show()
         f.selectionBox:Show()
-        f:Show()
+        -- Reminders shown as spell alerts have no icon to place.
+        f:SetShown(not (SPELL_ALERT_ART[f.key] and IsSpellAlertStyle(f.key)))
     end
     if not silent then
         print(TAG .. "unlocked, drag the icons to reposition. Type /dhoxar and click Lock when done.")
@@ -1136,6 +1187,15 @@ local function BuildDebugText()
         end
     end
     lines[#lines + 1] = ""
+    lines[#lines + 1] = "== Spell alerts =="
+    lines[#lines + 1] = ("SpellAlerts.lua loaded=%s (needs a game restart after updating), scale=%.2f"):format(
+        tostring(ns.SpellAlerts ~= nil), SpellAlertScale())
+    for _, key in ipairs({ "execute", "bloodthirst" }) do
+        local alert = IsSpellAlertStyle(key) and GetSpellAlert(key)
+        lines[#lines + 1] = ("%s: style=%s, %s"):format(key, IsSpellAlertStyle(key) and "spell alert" or "icon",
+            alert and alert:Describe() or "no alert frame")
+    end
+    lines[#lines + 1] = ""
     lines[#lines + 1] = ("Overpower any stance=%s, dodge window left=%.1fs, last dodge=%s"):format(
         tostring(OverpowerAnyStance()), DodgeWindowLeft(),
         lastDodge > 0 and ("%.0fs ago"):format(GetTime() - lastDodge) or "never")
@@ -1231,6 +1291,57 @@ function M:BuildOptions(page)
             M.db.overpowerAnyStance = value and true or false
             if not value then lastDodge = 0 end
             if M.active then UpdateVisibility() end
+        end,
+    })
+
+    page:Header("Spell alerts")
+    page:Text("Show Execute and Bloodthirst as large glowing art around your character, like the game's own spell alerts, instead of their icons. Execute glows on both sides, Bloodthirst above.")
+    local function StyleCheckbox(key, label, where)
+        page:Checkbox({
+            label = label,
+            description = ("Shows %s as a spell alert %s instead of its icon. Its switch above still turns it on or off."):format(label:match("^(%S+)"), where),
+            get = function() return IsSpellAlertStyle(key) end,
+            set = function(value)
+                if type(M.db.spellAlerts) ~= "table" then M.db.spellAlerts = {} end
+                M.db.spellAlerts[key] = value and true or false
+                if M.active then UpdateVisibility() end
+            end,
+        })
+    end
+    StyleCheckbox("execute", EXECUTE_NAME .. " as a spell alert", "on both sides of your character")
+    StyleCheckbox("bloodthirst", BLOODTHIRST_NAME .. " as a spell alert", "above your character")
+    page:Slider({
+        label = "Spell alert size",
+        min = 50, max = 150, step = 5,
+        get = function() return math.floor(SpellAlertScale() * 100 + 0.5) end,
+        set = function(value)
+            M.db.spellAlertScale = value / 100
+            if ns.SpellAlerts then ns.SpellAlerts.SetScale(SpellAlertScale()) end
+        end,
+        format = function(value) return value .. "%" end,
+    })
+    page:Button({
+        label = "Preview spell alerts",
+        description = "Shows the spell alerts you switched on for a few seconds, to see their size. This window closes so they are not hidden behind it.",
+        text = "Preview",
+        onClick = function()
+            if not M.active then
+                print(TAG .. "this feature is not running. Check the Warrior page in /dhoxar.")
+                return
+            end
+            if not ns.SpellAlerts then
+                print(TAG .. "spell alerts are not loaded yet: close the game and start it again (a /reload does not load new addon files).")
+                return
+            end
+            if not (IsSpellAlertStyle("execute") or IsSpellAlertStyle("bloodthirst")) then
+                print(TAG .. "switch on Execute or Bloodthirst as a spell alert first.")
+                return
+            end
+            if unlocked then EnterLockMode(true) end
+            previewUntil = GetTime() + 4
+            ns.Options:Close()
+            UpdateVisibility()
+            C_Timer.After(4.1, function() if M.active then UpdateVisibility() end end)
         end,
     })
 

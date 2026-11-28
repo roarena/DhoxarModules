@@ -11,6 +11,7 @@ Core\Core.lua
 Core\Util.lua
 Core\BuffReminder.lua
 Core\ProcAlerts.lua
+Core\SpellAlerts.lua
 Core\Widgets.lua
 Core\Options.lua
 
