@@ -12,6 +12,8 @@
 --             unit = "player" or "target",               -- where the aura is
 --             glow = { "Ice Lance" },                    -- spells whose proc highlight means it is up
 --             color = { r, g, b }, icon = "Interface\\Icons\\...",
+--             alert = { texture = fileID, position = "sides" },  -- optional:
+--                 lets the user show it as a spell alert (Core/SpellAlerts.lua)
 --             description = "..." },
 --       },
 --   })
@@ -28,7 +30,8 @@
 --      directly on every check and also tracked from the highlight events.
 --
 -- Saved in the module's db: procs (key -> false when switched off),
--- procPosition, procSize, procSound, procNames, procIds (learned ids).
+-- procPosition, procSize, procSound, procNames, procIds (learned ids),
+-- procAlerts (key -> true when shown as a spell alert), procAlertScale.
 
 local _, ns = ...
 
@@ -102,6 +105,8 @@ function ProcAlerts.New(module, config)
     self.glowing = {}   -- spell name -> true while its proc highlight is on
     self.state = {}     -- proc key -> { active, stacks, expires, source }
     self.unlocked = false
+    self.spellAlerts = {} -- proc key -> spell alert, made on first use
+    self.previewUntil = 0
     for _, p in ipairs(self.procs) do
         -- Localized names: the client's name for any of its ids, plus the
         -- English one.
@@ -136,6 +141,30 @@ end
 
 function ProcAlerts:IsOn(p)
     return self:DB().procs[p.key] ~= false
+end
+
+-- Shown as a spell alert instead of an icon (off unless the user chose it).
+function ProcAlerts:IsAlertStyle(p)
+    local styles = self.module.db.procAlerts
+    return p.alert ~= nil and ns.SpellAlerts ~= nil and type(styles) == "table" and styles[p.key] == true
+end
+
+function ProcAlerts:AlertScale()
+    return math.max(0.5, math.min(1.5, tonumber(self.module.db.procAlertScale) or 1))
+end
+
+function ProcAlerts:SpellAlert(p)
+    if not self.spellAlerts[p.key] then
+        self.spellAlerts[p.key] = ns.SpellAlerts.New({
+            texture = p.alert.texture, position = p.alert.position, color = p.alert.color,
+        })
+        ns.SpellAlerts.SetScale(self:AlertScale())
+    end
+    return self.spellAlerts[p.key]
+end
+
+function ProcAlerts:HideSpellAlerts()
+    for _, alert in pairs(self.spellAlerts) do alert:SetShown(false) end
 end
 
 -- The proc's ids plus those learned from name lookups.
@@ -331,15 +360,23 @@ function ProcAlerts:Update()
         local f = self.icons[i]
         local st = self.state[p.key]
         local active, stacks, expires, source = false, nil, nil, nil
+        local alertStyle = self:IsAlertStyle(p)
         if self.unlocked then
-            -- Preview: every enabled alert, with sample numbers.
-            active, stacks, expires = self:IsOn(p), (p.key == self.procs[1].key) and 2 or nil, GetTime() + 8
+            -- Preview: every enabled icon, with sample numbers. Procs shown
+            -- as spell alerts have no icon to place.
+            active, stacks, expires = self:IsOn(p) and not alertStyle, (p.key == self.procs[1].key) and 2 or nil, GetTime() + 8
         elseif self.module.active and self:IsOn(p) then
             active, stacks, expires, source = self:Query(p)
         end
         if active and not st.active and not self.unlocked then newlyActive = true end
         st.active, st.stacks, st.expires, st.source = active, stacks, expires, source
-        if active then
+        if alertStyle then
+            local preview = GetTime() < self.previewUntil and self:IsOn(p)
+            self:SpellAlert(p):SetShown(self.module.active and not self.unlocked and (active or preview))
+        elseif self.spellAlerts[p.key] then
+            self.spellAlerts[p.key]:SetShown(false)
+        end
+        if active and not alertStyle then
             shown[#shown + 1] = f
             f.count:SetText((stacks and stacks > 1) and stacks or "")
             f.time:SetText(FormatLeft(expires and (expires - GetTime())))
@@ -404,6 +441,7 @@ function ProcAlerts:Enable()
             end
         end)
     end
+    if ns.SpellAlerts and next(self.spellAlerts) then ns.SpellAlerts.SetScale(self:AlertScale()) end
     local w = self.watcher
     for _, e in ipairs({ "SPELL_ACTIVATION_OVERLAY_GLOW_SHOW", "SPELL_ACTIVATION_OVERLAY_GLOW_HIDE", "PLAYER_TARGET_CHANGED" }) do
         pcall(w.RegisterEvent, w, e)
@@ -422,6 +460,7 @@ function ProcAlerts:Disable()
         self.watcher:Hide()
     end
     wipe(self.glowing)
+    self:HideSpellAlerts()
     if self.anchor then
         for _, f in ipairs(self.icons) do f:Hide() end
         self.anchor:Hide()
@@ -519,6 +558,71 @@ function ProcAlerts:BuildOptions(page)
             if alerts.anchor then alerts:ApplyPosition() end
         end,
     })
+
+    -- Spell alerts: only when some proc has art for one.
+    local withArt = {}
+    for _, p in ipairs(self.procs) do
+        if p.alert then withArt[#withArt + 1] = p end
+    end
+    if #withArt > 0 then
+        local WHERE = { sides = "on both sides of your character", top = "above your character", bottom = "below your character" }
+        page:Header("Spell alerts")
+        page:Text("Show a proc as large glowing art around your character, like the game's own spell alerts, instead of its icon. Procs of the same spec use different spots, so they can be up together.")
+        for _, p in ipairs(withArt) do
+            page:Checkbox({
+                label = p.name .. " as a spell alert",
+                description = ("Shows %s as a spell alert %s instead of its icon. Its switch above still turns it on or off."):format(
+                    p.name, WHERE[p.alert.position or "sides"] or ""),
+                get = function()
+                    local styles = alerts.module.db.procAlerts
+                    return type(styles) == "table" and styles[p.key] == true
+                end,
+                set = function(value)
+                    if type(alerts.module.db.procAlerts) ~= "table" then alerts.module.db.procAlerts = {} end
+                    alerts.module.db.procAlerts[p.key] = value and true or false
+                    alerts:Update()
+                end,
+            })
+        end
+        page:Slider({
+            label = "Spell alert size",
+            min = 50, max = 150, step = 5,
+            get = function() return math.floor(alerts:AlertScale() * 100 + 0.5) end,
+            set = function(value)
+                alerts.module.db.procAlertScale = value / 100
+                if ns.SpellAlerts then ns.SpellAlerts.SetScale(alerts:AlertScale()) end
+            end,
+            format = function(value) return value .. "%" end,
+        })
+        page:Button({
+            label = "Preview spell alerts",
+            description = "Shows the spell alerts you switched on for a few seconds, to see their size. This window closes so they are not hidden behind it.",
+            text = "Preview",
+            onClick = function()
+                if not ns.SpellAlerts then
+                    print(alerts.tag .. "spell alerts are not loaded yet: close the game and start it again (a /reload does not load new addon files).")
+                    return
+                end
+                if not alerts.module.active then
+                    print(alerts.tag .. "the module is not running. Type /dhoxar list.")
+                    return
+                end
+                local any = false
+                for _, p in ipairs(withArt) do
+                    if alerts:IsAlertStyle(p) and alerts:IsOn(p) then any = true end
+                end
+                if not any then
+                    print(alerts.tag .. "switch on a proc as a spell alert first.")
+                    return
+                end
+                alerts:Lock()
+                alerts.previewUntil = GetTime() + 4
+                ns.Options:Close()
+                alerts:Update()
+            end,
+        })
+    end
+
     page:Button({
         label = "Proc debug info",
         description = "Shows how each proc is being found, to copy into a bug report. Useful with a proc up.",

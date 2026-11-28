@@ -39,8 +39,8 @@ The window has an **Overview** page with a card per module (status, on/off switc
 
 | Module page | Options |
 | --- | --- |
-| Warrior | Rage bar: on/off, show percentage instead of value. Reminders: on/off, a switch per reminder (Battle Shout, Overpower, Revenge, Execute, Victory Rush, Whirlwind, Bloodthirst), and Overpower in any stance (after a dodge, as a cue to switch stance). Buttons to unlock/lock the icons for dragging, reset their positions, and show debug info. Opening Edit Mode also unlocks the icons. |
-| Mage | Proc alerts: a switch per proc, play a sound, show names, icon size, preview and move, reset position, proc debug info. |
+| Warrior | Rage bar: on/off, show percentage instead of value. Reminders: on/off, a switch per reminder (Battle Shout, Overpower, Revenge, Execute, Victory Rush, Whirlwind, Bloodthirst), and Overpower in any stance (after a dodge, as a cue to switch stance). Spell alerts: show Execute (both sides) and/or Bloodthirst (above) as game-style glowing art around the character instead of icons, with a size slider and a preview. Buttons to unlock/lock the icons for dragging, reset their positions, and show debug info. Opening Edit Mode also unlocks the icons. |
+| Mage | Proc alerts: a switch per proc, play a sound, show names, icon size, preview and move, reset position, proc debug info. Spell alerts: show any proc as game-style glowing art around the character instead of its icon, with a size slider and a preview. |
 | Warlock, Priest, Mage | Also show the icon out of combat. Buttons to unlock/lock the icon for dragging, reset its position, and show debug info. Opening Edit Mode also unlocks it. |
 | Hunter | A switch for each reminder, show the aspect warning only in combat, aspect text size. Buttons to unlock/lock both reminders for dragging, reset their positions, and show debug info. |
 | Quest XP Bar | Show the completed-quest list when hovering the XP bar. Button to print the list to chat. |
@@ -60,6 +60,7 @@ DhoxarModules/
     Util.lua      secret-value helpers, copyable text window
     BuffReminder.lua  "missing buff" icon used by the Warlock, Priest and Mage modules
     ProcAlerts.lua    proc alert icons used by the Mage module
+    SpellAlerts.lua   game-style glowing spell alerts around the character (Warrior, Mage)
     Widgets.lua   styled buttons, switches and colors for the UI
     Options.lua   configuration window and the page API modules use
   Media/
