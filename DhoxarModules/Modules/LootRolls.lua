@@ -11,12 +11,12 @@
 -- choice goes to RollOnLoot; bind-on-pickup confirmations are still asked by
 -- Blizzard's own pop-up (UIParent handles CONFIRM_LOOT_ROLL).
 --
--- "Show everyone's rolls" (on by default): when the player chooses Need,
--- Greed or Disenchant, the item's card opens downwards and lists every
--- choice and roll in the group, read from the loot chat lines ("X has
--- selected Need", "Need Roll - 87 for [item] by X", "X won: [item]"). The
--- card stays after the roll closes, until the item goes to someone (or
--- everyone passed), then leaves a few seconds later.
+-- "Show everyone's rolls" (on by default): as soon as anyone in the group
+-- chooses or rolls, the item's card opens downwards and lists every choice
+-- and roll, read from the loot chat lines ("X has selected Need", "Need
+-- Roll - 87 for [item] by X", "X won: [item]"). When the player chose Need,
+-- Greed or Disenchant, the card stays after the roll closes, until the item
+-- goes to someone (or everyone passed), then leaves a few seconds later.
 
 local _, ns = ...
 
@@ -80,12 +80,26 @@ end
 
 local function ShowRolls() return M.db.showRolls ~= false end
 
--- The player rolled on it (Need, Greed or Disenchant) and the option is on:
--- its card lists everyone's rolls and stays until the item goes to someone.
-local function Expanded(r)
-    local c = r.chosen
-    return ShowRolls() and (c == ROLL_NEED or c == ROLL_GREED or c == ROLL_DE)
+-- Whether anyone's choice or roll has come in for r yet.
+local function HasEntries(r)
+    for _, e in pairs(r.entries or {}) do
+        if e.kind ~= nil then return true end
+    end
+    return false
 end
+
+-- With the option on, a card lists everyone's choices and rolls as soon as
+-- the first one comes in, and stays after the roll closes until the item
+-- goes to someone: the roll numbers only arrive then. That holds when the
+-- player rolled on it (Need, Greed or Disenchant) or anyone's choice has
+-- come in, whatever the player chose.
+local function Expanded(r)
+    if not ShowRolls() then return false end
+    local c = r.chosen
+    return c == ROLL_NEED or c == ROLL_GREED or c == ROLL_DE or HasEntries(r)
+end
+
+local ShowsDetails = Expanded
 
 local function MyName()
     local name = UnitName("player")
@@ -207,7 +221,9 @@ local function SimulateTest(r)
     local people = { { name = me, kind = r.chosen } }
     local kinds = { ROLL_NEED, ROLL_GREED, ROLL_PASS }
     for i, name in ipairs(TEST_NAMES) do
-        local p = { name = name, kind = kinds[math.random(1, #kinds)] }
+            -- Keep the choice a made-up player already showed (see ShowTest).
+        local before = r.entries and r.entries[name]
+        local p = { name = name, kind = (before and before.kind) or kinds[math.random(1, #kinds)] }
         people[#people + 1] = p
         C_Timer.After(0.4 * i, function()
             SetEntry(r, p.name, p.kind)
@@ -536,8 +552,9 @@ local function DetailLines(r)
             lines[#lines + 1] = { left = ("+%d more"):format(#rollers - MAX_ROLL_LINES), dim = true }
             break
         end
-        local roll = e.roll and ("|cffffffff%d|r"):format(e.roll) or "|cff888888...|r"
-        local right = ("|cff%s%s|r %s"):format(KIND_HEX[e.kind] or "ffffff", CHOICE_LABEL[e.kind] or "?", roll)
+        -- The number arrives once everyone has chosen.
+        local roll = e.roll and ("rolled |cffffffff%d|r"):format(e.roll) or "|cff888888rolling...|r"
+        local right = ("|cff%s%s|r  %s"):format(KIND_HEX[e.kind] or "ffffff", CHOICE_LABEL[e.kind] or "?", roll)
         if winner and ShortName(e.name) == winner then right = "|cff40ff40Won|r  " .. right end
         local cr, cg, cb = ClassColor(e)
         lines[#lines + 1] = {
@@ -590,7 +607,7 @@ local function FillRow(row, r)
     row.status:SetText(status)
 
     -- Everyone's rolls, when the card is expanded.
-    row.expanded = Expanded(r)
+    row.expanded = ShowsDetails(r)
     local lines = row.expanded and DetailLines(r) or {}
     row.nLines = #lines
     for i, info in ipairs(lines) do
@@ -943,14 +960,24 @@ local function RollFor(item, player, kind)
     return fallback
 end
 
+-- The last loot chat lines and what was made of them, for the page's
+-- "Loot chat check".
+local chatLog = {}
+local function LogLine(msg, result)
+    table.insert(chatLog, 1, ("[%s] %s\n    -> %s"):format(date("%H:%M:%S"), msg, result))
+    if #chatLog > 20 then chatLog[#chatLog] = nil end
+end
+
 local function OnLootMessage(msg)
-    if #rolls == 0 or type(msg) ~= "string" or IsSecret(msg) then return end
+    if type(msg) ~= "string" or IsSecret(msg) then return end
     for _, def in ipairs(CHAT) do
         local f = ns.Util.MatchChat(msg, def)
         if f and f.item then
             local player = f.player or MyName()
             if IsMe(player) then player = MyName() or player end
-            local r = RollFor(f.item, player, def.kind)
+            local r = #rolls > 0 and RollFor(f.item, player, def.kind) or nil
+            LogLine(msg, ("%s: player=%s roll=%s, %s"):format(def.global, tostring(player), tostring(f.roll),
+                r and ("card " .. tostring(r.name)) or "no open card for this item"))
             if not r then return end
             if def.kind == "selected" then
                 SetEntry(r, player, def.choice)
@@ -969,6 +996,23 @@ local function OnLootMessage(msg)
             return
         end
     end
+    -- Unrecognized lines that look like roll news (English words only; the
+    -- rest of the loot chat, like "You receive item", is left out).
+    if msg:find("[Rr]oll") or msg:find("won") or msg:find("pass") or msg:find("select") then
+        LogLine(msg, "no roll pattern matched")
+    end
+end
+
+local function ChatCheckText()
+    local lines = { "Roll line formats this client uses:" }
+    for _, g in ipairs({ "LOOT_ROLL_ROLLED_NEED", "LOOT_ROLL_ROLLED_GREED", "LOOT_ROLL_ROLLED_DE", "LOOT_ROLL_NEED", "LOOT_ROLL_WON" }) do
+        lines[#lines + 1] = ("  %s = %s"):format(g, tostring(_G[g]))
+    end
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "Last loot chat lines, newest first:"
+    if #chatLog == 0 then lines[#lines + 1] = "  (none yet)" end
+    for _, l in ipairs(chatLog) do lines[#lines + 1] = l end
+    return table.concat(lines, "\n")
 end
 
 local events = CreateFrame("Frame")
@@ -1049,6 +1093,18 @@ local function ShowTest()
             showDE = false, entries = {},
             endsAt = GetTime() + TEST_TIME - (i - 1) * 10, duration = TEST_TIME,
         }
+        -- The made-up group chooses before you do, so the rolls show up
+        -- on the card right away.
+        local r = rolls[#rolls]
+        local kinds = { ROLL_NEED, ROLL_GREED, ROLL_PASS }
+        for j, member in ipairs(TEST_NAMES) do
+            C_Timer.After(0.6 * j + 0.3 * i, function()
+                if r.chosen == nil and FindRoll(r.id) then
+                    SetEntry(r, member, kinds[math.random(1, #kinds)])
+                    Refresh()
+                end
+            end)
+        end
     end
     testShown = true
     Refresh()
@@ -1066,10 +1122,10 @@ function M:BuildOptions(page)
     M.optionsRefresh = function() page:Refresh() end
 
     page:Header("Panel")
-    page:Text("Every open roll is a row: the item in its rarity color, \"Binds when picked up\" in red when it does, the time left, and the Need, Greed and Pass buttons (Disenchant too when the client offers it). A greyed-out button can't be used; hover it for the reason. With \"Show everyone's rolls\" on, a card you rolled on opens to list everyone's rolls and stays until the item goes to someone. Hover an item for its tooltip, Shift-click to link it. Drag the panel to move it and drag its bottom-right corner to resize it: the width is free and the height sets the row size.")
+    page:Text("Every open roll is a row: the item in its rarity color, \"Binds when picked up\" in red when it does, the time left, and the Need, Greed and Pass buttons (Disenchant too when the client offers it). A greyed-out button can't be used; hover it for the reason. With \"Show everyone's rolls\" on, each card lists the group's choices as they come in and each player's roll number once everyone has chosen, and stays until the item goes to someone. Hover an item for its tooltip, Shift-click to link it. Drag the panel to move it and drag its bottom-right corner to resize it: the width is free and the height sets the row size.")
     page:Checkbox({
         label = "Show everyone's rolls",
-        description = "When you choose Need, Greed or Disenchant, the item's card opens to list your roll and the rest of the group's, and stays until the item goes to someone. Off: the card leaves once your roll is done.",
+        description = "Each item's card opens to list the group's choices as soon as they come in, before you choose, and each player's roll number once everyone has chosen. The card stays until the item goes to someone. Off: no rolls are listed, and the card leaves once your roll is done.",
         get = function() return ShowRolls() end,
         set = function(value)
             M.db.showRolls = value and true or false
@@ -1104,6 +1160,13 @@ function M:BuildOptions(page)
             M.db.position, M.db.width, M.db.rowHeight = {}, 360, 44
             if panel then ApplyPosition() Refresh() end
         end,
+    })
+
+    page:Button({
+        label = "Loot chat check",
+        description = "Shows the last roll lines from the loot chat and how each was read (whose choice, which roll, which card), to copy into a bug report if rolls don't show up.",
+        text = "Show",
+        onClick = function() ns.Util.ShowCopyableText("Loot Rolls: loot chat check", ChatCheckText()) end,
     })
 
     page:Header("Blizzard frames")
