@@ -322,7 +322,9 @@ local function IsMe(player)
     if not player then return false end
     if player == YOU or player == "You" then return true end
     local me = UnitName("player")
-    return me ~= nil and (player == me or player:match("^([^%-]+)") == me)
+    if me == nil or IsSecret(me) then return false end
+    -- The realm can follow a hyphen or a space ("Dhoxar Graverage").
+    return player == me or player:match("^([^%-]+)") == me or player:sub(1, #me + 1) == me .. " "
 end
 
 -- Our latest roll per item link, from the "Need Roll - 87 for ..." lines.

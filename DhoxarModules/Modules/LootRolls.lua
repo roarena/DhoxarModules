@@ -44,6 +44,7 @@ local MIN_ROW, MAX_ROW = 28, 90
 local TEST_TIME = 60
 local WINNER_LINGER = 5  -- seconds a card stays after its item went to someone
 local KEEP_MAX = 120     -- a kept card with no result leaves this long after its timer ran out
+local RESULT_WAIT = 10   -- a closed card with no result leaves this long after its last news
 local MAX_ROLL_LINES = 8 -- roll lines on a card; the rest are counted
 
 -- rollType values for RollOnLoot. (Named ROLL_* so Blizzard's NEED, GREED
@@ -115,7 +116,10 @@ local function IsMe(player)
     if type(player) ~= "string" then return false end
     if player == YOU or player == "You" then return true end
     local me = MyName()
-    return me ~= nil and ShortName(player) == me
+    if me == nil then return false end
+    -- Chat lines can add the realm after a space ("Dhoxar Graverage") as
+    -- well as after a hyphen.
+    return ShortName(player) == me or player:sub(1, #me + 1) == me .. " "
 end
 
 -- Records what `player` did on roll r: the choice (a ROLL_* type) and,
@@ -132,6 +136,32 @@ local function SetEntry(r, player, kind, roll)
     end
     if kind ~= nil then e.kind = kind end
     if roll ~= nil then e.roll = roll end
+    r.newsAt = GetTime()
+end
+
+-- How many players can be rolling: the group's size, or 1 when solo.
+local function GroupSize()
+    local n = tonumber(SafeCall(GetNumGroupMembers))
+    if not n or IsSecret(n) then
+        n = tonumber(SafeCall(GetNumRaidMembers)) or 0
+        if n == 0 then n = (tonumber(SafeCall(GetNumPartyMembers)) or 0) + 1 end
+    end
+    return math.max(1, n)
+end
+
+-- Whether every player in the group has chosen on r.
+local function AllChose(r)
+    local n = 0
+    for _, e in pairs(r.entries or {}) do
+        if e.kind ~= nil then n = n + 1 end
+    end
+    return n >= GroupSize()
+end
+
+-- The roll closed for the player: mark it, and start the wait for the result.
+local function CloseRoll(r)
+    r.closed = true
+    r.newsAt = GetTime()
 end
 
 -- player nil: everyone passed.
@@ -191,7 +221,16 @@ local function PanelWidth()
     return math.min(MAX_W, math.max(MIN_W, tonumber(M.db.width) or 360))
 end
 
+-- Saves the top-left corner, whatever point the drag left the panel on, so
+-- the top stays in place and new cards only add below.
 local function SavePosition()
+    local left, top = panel:GetLeft(), panel:GetTop()
+    if left and top then
+        panel:ClearAllPoints()
+        panel:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
+        M.db.position = { point = "TOPLEFT", relativePoint = "BOTTOMLEFT", x = left, y = top }
+        return
+    end
     local p, _, rp, x, y = panel:GetPoint()
     M.db.position = { point = p, relativePoint = rp, x = x, y = y }
 end
@@ -334,6 +373,16 @@ local function NewRow()
     row.info:SetJustifyH("LEFT")
     row.info:SetWordWrap(false)
     row.info:SetTextColor(0.7, 0.7, 0.7)
+    -- The vendor price and Auctionator's price, each on its own line under
+    -- the info line (time left or result).
+    for _, key in ipairs({ "vendor", "ah" }) do
+        local fs = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        fs:SetJustifyH("LEFT")
+        fs:SetWordWrap(false)
+        fs:SetTextColor(0.7, 0.7, 0.7)
+        fs:Hide()
+        row[key] = fs
+    end
 
     row.bar = CreateFrame("StatusBar", nil, row)
     row.bar:SetHeight(3)
@@ -405,8 +454,18 @@ local function LineHeight(h) return math.max(12, math.floor(h * 0.34)) end
 local function DetailsHeight(nLines, h) return nLines * LineHeight(h) + 6 end
 
 -- Sizes and places everything in a row for the current width and row height.
+-- Sets row.cardH: the card's height, h or more when its text lines need it.
 local function LayoutRow(row, width, h)
-    row:SetSize(width - PAD * 2, h)
+    local font = Font()
+    local nameSize = math.max(10, math.floor(h * 0.3))
+    local infoSize = math.max(8, math.floor(h * 0.22))
+    local textLines = { row.info }
+    if row.vendor:IsShown() then textLines[#textLines + 1] = row.vendor end
+    if row.ah:IsShown() then textLines[#textLines + 1] = row.ah end
+    local lineH = infoSize + 2
+    local textH = nameSize + 2 + #textLines * lineH
+    row.cardH = math.max(h, textH + 10)
+    row:SetSize(width - PAD * 2, row.cardH)
     local iconSize = h - 8
     row.icon:ClearAllPoints()
     row.icon:SetPoint("LEFT", row, "LEFT", 4, 1)
@@ -417,9 +476,10 @@ local function LayoutRow(row, width, h)
     row.count:ClearAllPoints()
     row.count:SetPoint("BOTTOMRIGHT", row.icon, "BOTTOMRIGHT", -1, 2)
 
-    local font = Font()
-    row.name:SetFont(font, math.max(10, math.floor(h * 0.3)), "OUTLINE")
-    row.info:SetFont(font, math.max(8, math.floor(h * 0.22)), "OUTLINE")
+    row.name:SetFont(font, nameSize, "OUTLINE")
+    row.info:SetFont(font, infoSize, "OUTLINE")
+    row.vendor:SetFont(font, infoSize, "OUTLINE")
+    row.ah:SetFont(font, infoSize, "OUTLINE")
     row.count:SetFont(font, math.max(8, math.floor(h * 0.24)), "OUTLINE")
     row.status:SetFont(font, math.max(9, math.floor(h * 0.28)), "OUTLINE")
 
@@ -440,12 +500,23 @@ local function LayoutRow(row, width, h)
 
     local textLeft = 4 + iconSize + 6
     local textRight = -x + 4
+    -- Once chosen, the buttons give way to the choice ("Greed 42"): keep the
+    -- name and the info line clear of it.
+    if row.status:IsShown() then
+        local sw = tonumber(row.status:GetStringWidth()) or 0
+        textRight = math.max(textRight, 6 + sw + 8)
+    end
+    -- The name, then one line each for the time left or result, the vendor
+    -- price and the auction price, centered on the card as a block.
+    local top = math.floor(textH / 2) + 1
     row.name:ClearAllPoints()
-    row.name:SetPoint("BOTTOMLEFT", row, "LEFT", textLeft, 1)
+    row.name:SetPoint("TOPLEFT", row, "LEFT", textLeft, top)
     row.name:SetPoint("RIGHT", row, "RIGHT", -textRight, 0)
-    row.info:ClearAllPoints()
-    row.info:SetPoint("TOPLEFT", row, "LEFT", textLeft, -2)
-    row.info:SetPoint("RIGHT", row, "RIGHT", -textRight, 0)
+    for i, fs in ipairs(textLines) do
+        fs:ClearAllPoints()
+        fs:SetPoint("TOPLEFT", row, "LEFT", textLeft, top - nameSize - 2 - (i - 1) * lineH)
+        fs:SetPoint("RIGHT", row, "RIGHT", -textRight, 0)
+    end
 
     row.hit:ClearAllPoints()
     row.hit:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
@@ -471,6 +542,60 @@ local function LayoutRow(row, width, h)
         line.left:SetPoint("TOPLEFT", row.details, "TOPLEFT", textLeft, y)
         line.left:SetPoint("RIGHT", line.right, "LEFT", -8, 0)
     end
+end
+
+-- The item's vendor sell price in copper, or nil while it isn't known.
+-- GetItemInfo's 11th value; Util.SafeCall returns only 8.
+local function SellPrice(item)
+    if item == nil then return nil end
+    for _, fn in ipairs({ C_Item and C_Item.GetItemInfo, GetItemInfo }) do
+        if type(fn) == "function" then
+            local ok, price = pcall(function() return (select(11, fn(item))) end)
+            if ok and not IsSecret(price) and type(price) == "number" then return price end
+        end
+    end
+    return nil
+end
+
+local COIN = "|TInterface\\MoneyFrame\\UI-%sIcon:0:0:1:0|t"
+local function FormatMoney(copper)
+    local g, s, c = math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100
+    local parts = {}
+    if g > 0 then parts[#parts + 1] = g .. COIN:format("Gold") end
+    if s > 0 then parts[#parts + 1] = s .. COIN:format("Silver") end
+    if c > 0 or #parts == 0 then parts[#parts + 1] = c .. COIN:format("Copper") end
+    return "|cffffffff" .. table.concat(parts, " ") .. "|r"
+end
+
+-- The item's auction price from Auctionator's last scan, in copper, or nil
+-- when Auctionator isn't loaded or has no price for it.
+local function AuctionPrice(link)
+    local api = type(Auctionator) == "table" and Auctionator.API and Auctionator.API.v1
+    if type(link) ~= "string" or not api then return nil end
+    local price
+    if type(api.GetAuctionPriceByItemLink) == "function" then
+        price = SafeCall(api.GetAuctionPriceByItemLink, "Dhoxar Modules", link)
+    end
+    local id = tonumber(link:match("|Hitem:(%d+)"))
+    if price == nil and id and type(api.GetAuctionPriceByItemID) == "function" then
+        price = SafeCall(api.GetAuctionPriceByItemID, "Dhoxar Modules", id)
+    end
+    if IsSecret(price) or type(price) ~= "number" or price <= 0 then return nil end
+    return price
+end
+
+local function StackCount(r) return math.max(1, tonumber(r.count) or 1) end
+
+-- The vendor price line, for the whole stack, or nil without one.
+local function VendorLine(r)
+    if not r.sellPrice or r.sellPrice <= 0 then return nil end
+    return "|cff999999Vendor|r " .. FormatMoney(r.sellPrice * StackCount(r))
+end
+
+-- The auction price line, for the whole stack, or nil without one.
+local function AuctionLine(r)
+    if not r.ahPrice then return nil end
+    return "|cff999999AH|r " .. FormatMoney(r.ahPrice * StackCount(r))
 end
 
 local function FormatTime(seconds)
@@ -579,6 +704,13 @@ local function FillRow(row, r)
         r.icon = r.icon or icon
         if r.name == nil then r.name = name end
     end
+    if r.sellPrice == nil then r.sellPrice = SellPrice(r.link or r.name) end
+    r.ahPrice = AuctionPrice(r.link)
+    local vendorLine, ahLine = VendorLine(r), AuctionLine(r)
+    row.vendor:SetText(vendorLine or "")
+    row.vendor:SetShown(vendorLine ~= nil)
+    row.ah:SetText(ahLine or "")
+    row.ah:SetShown(ahLine ~= nil)
     local cr, cg, cb = QualityColor(r.quality, r.link)
     row.icon:SetTexture(r.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
     row.iconBorder:SetColorTexture(cr, cg, cb, 1)
@@ -639,7 +771,7 @@ local function PlaceRows(width, h)
             LayoutRow(row, width, h)
             row:ClearAllPoints()
             row:SetPoint("TOPLEFT", panel, "TOPLEFT", PAD, -HEADER_H - y)
-            y = y + h + (row.expanded and DetailsHeight(row.nLines, h) or 0) + 2
+            y = y + row.cardH + (row.expanded and DetailsHeight(row.nLines, h) or 0) + 2
         end
     end
     return y
@@ -676,14 +808,24 @@ function Refresh()
     panel:SetSize(width, HEADER_H + used + PAD)
     panel.sizing = false
     panel:Show()
+    -- A position saved by an older version: pin its top-left corner now.
+    local saved = M.db.position
+    if type(saved) == "table" and saved.point and saved.point ~= "TOPLEFT" then SavePosition() end
 end
 
--- Kept cards leave a few seconds after the item went to someone (or after
--- KEEP_MAX if that never shows). Test rows end on their own; other real ones
--- end with CANCEL_LOOT_ROLL, or a few seconds after their time ran out if
--- that never comes.
+-- Kept cards leave a few seconds after the item went to someone. If that
+-- never shows in chat (the line can be missed or come in a form we don't
+-- read), a closed card leaves RESULT_WAIT seconds after its last news, once
+-- everyone has chosen or its time ran out; any other kept card after
+-- KEEP_MAX. Test rows end on their own; other real ones end with
+-- CANCEL_LOOT_ROLL, or a few seconds after their time ran out if that never
+-- comes.
 local function ShouldRemove(r, now)
     if r.removeAt then return now >= r.removeAt end
+    if r.closed and not r.test and now >= (r.newsAt or 0) + RESULT_WAIT
+        and (now >= r.endsAt or AllChose(r)) then
+        return true
+    end
     if Expanded(r) then return now >= r.endsAt + KEEP_MAX end
     return r.endsAt + (r.test and 0 or STALE_GRACE) <= now
 end
@@ -761,7 +903,11 @@ local function CreatePanel()
         -- Expanded parts take their share first; the rest is split into rows.
         local extra, oldRh = 0, RowHeight()
         for _, row in ipairs(rowFrames) do
-            if row.roll and row.expanded then extra = extra + DetailsHeight(row.nLines, oldRh) end
+            if row.roll then
+                -- Expanded parts, and cards taller than the row height for their price lines.
+                if row.expanded then extra = extra + DetailsHeight(row.nLines, oldRh) end
+                extra = extra + math.max(0, (row.cardH or oldRh) - oldRh)
+            end
         end
         M.db.width = math.floor(math.min(MAX_W, math.max(MIN_W, w)) + 0.5)
         M.db.rowHeight = math.floor(math.min(MAX_ROW, math.max(MIN_ROW, (h - HEADER_H - PAD - extra) / n - 2)) + 0.5)
@@ -893,7 +1039,7 @@ local function RemoveRoll(id)
         SetEntry(r, MyName(), r.chosen)
     end
     if Expanded(r) then
-        r.closed = true
+        CloseRoll(r)
     else
         table.remove(rolls, i)
     end
@@ -960,12 +1106,18 @@ local function RollFor(item, player, kind)
     return fallback
 end
 
--- The last loot chat lines and what was made of them, for the page's
--- "Loot chat check".
+-- The last loot chat lines and roll events, and what was made of them, for
+-- the page's "Loot chat check".
 local chatLog = {}
 local function LogLine(msg, result)
     table.insert(chatLog, 1, ("[%s] %s\n    -> %s"):format(date("%H:%M:%S"), msg, result))
-    if #chatLog > 20 then chatLog[#chatLog] = nil end
+    if #chatLog > 40 then chatLog[#chatLog] = nil end
+end
+
+local function LogEvent(event, id)
+    local r = id ~= nil and not IsSecret(id) and FindRoll(id) or nil
+    LogLine(("(event %s, roll %s)"):format(event, IsSecret(id) and "secret" or tostring(id)),
+        r and ("card " .. tostring(r.name)) or "no card")
 end
 
 local function OnLootMessage(msg)
@@ -996,11 +1148,7 @@ local function OnLootMessage(msg)
             return
         end
     end
-    -- Unrecognized lines that look like roll news (English words only; the
-    -- rest of the loot chat, like "You receive item", is left out).
-    if msg:find("[Rr]oll") or msg:find("won") or msg:find("pass") or msg:find("select") then
-        LogLine(msg, "no roll pattern matched")
-    end
+    LogLine(msg, "no roll pattern matched")
 end
 
 local function ChatCheckText()
@@ -1020,15 +1168,18 @@ events:SetScript("OnEvent", function(_, event, a, b)
     if not M.active then return end
     if event == "START_LOOT_ROLL" then
         AddRoll(a, b)
+        LogEvent(event, a)
     elseif event == "CANCEL_LOOT_ROLL" then
+        LogEvent(event, a)
         RemoveRoll(a)
     elseif event == "CHAT_MSG_LOOT" then
         OnLootMessage(a)
     elseif event == "CANCEL_ALL_LOOT_ROLLS" then
+        LogEvent(event)
         for i = #rolls, 1, -1 do
             local r = rolls[i]
             if not r.test then
-                if Expanded(r) then r.closed = true else table.remove(rolls, i) end
+                if Expanded(r) then CloseRoll(r) else table.remove(rolls, i) end
             end
         end
         Refresh()
