@@ -557,14 +557,8 @@ local function SellPrice(item)
     return nil
 end
 
-local COIN = "|TInterface\\MoneyFrame\\UI-%sIcon:0:0:1:0|t"
 local function FormatMoney(copper)
-    local g, s, c = math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100
-    local parts = {}
-    if g > 0 then parts[#parts + 1] = g .. COIN:format("Gold") end
-    if s > 0 then parts[#parts + 1] = s .. COIN:format("Silver") end
-    if c > 0 or #parts == 0 then parts[#parts + 1] = c .. COIN:format("Copper") end
-    return "|cffffffff" .. table.concat(parts, " ") .. "|r"
+    return "|cffffffff" .. ns.Util.FormatMoney(copper) .. "|r"
 end
 
 -- The item's auction price from Auctionator's last scan, in copper, or nil

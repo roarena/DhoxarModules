@@ -17,6 +17,7 @@ Built for WoW Forever 1.60.1 (interface version `16001`).
 | Loot Rolls | Replaces Blizzard's roll frames with one panel you can drag and resize, listing every open roll with its item in its rarity color, the time left, its vendor price (and its auction price when Auctionator is installed), and Need, Greed and Pass buttons. Each item's card lists the group's choices and rolls as soon as they come in, and a card you chose Need or Greed on stays until the item goes to someone. |
 | Quest Item Sparkles | Keeps the loot sparkle on quest items showing: graphics presets turn it off, this turns it back on. Does not change your outline mode. |
 | Chat Toggle | Off by default. Hides the whole chat panel behind a square chat button; click it to open the chat, and a small button beside the open chat hides it again. Typing (Enter or /) opens the chat, whispers received while hidden are counted on the button, and the state is kept across sessions. |
+| Gold Tracker | Shows the gold you made (or lost) this session and your gold per hour played. Hovering it shows the session's time, start and current gold, and what came in and went out by source: loot, quests, vendors and repairs, mail and auction house, trade, and other. Sessions are kept per character and carry on through `/reload`. |
 | Enhanced Graphics | Off by default. Raises graphics settings past the options menu: grass density, distance and fade, sharpening, lighting, water reflections, weather, object/terrain/horizon draw distance, and camera zoom. Saves your values first and puts them back when turned off. These settings live in `WTF\Config.wtf`. |
 
 ## Install
@@ -49,6 +50,7 @@ The window has an **Overview** page with a card per module (status, on/off switc
 | Loot Won | Test button that shows the window so you can place and size it, how long it stays, keep it open until closed, reset position and size, hide Blizzard's alert. |
 | Loot Rolls | Show everyone's rolls (on by default). Loot chat check button (the last loot chat lines and roll events, and how they were read, for bug reports). Test button that shows the panel with a few of your items so you can place and size it, reset position and size, hide Blizzard's roll frames. |
 | Chat Toggle | A button to hide or show the chat now, and one to reset the chat button's position (it can also be dragged). |
+| Gold Tracker | Show gold per hour, text size, keep the session until reset (otherwise a new one starts at each login), a button to reset the session. Buttons to unlock/lock the text for dragging and reset its position. |
 | Enhanced Graphics | A warning that the settings are written to `Config.wtf` (copy it first if you want your own backup), the list of values, a sharpening strength slider (0.3 to 0.7), and a button that shows each setting's current and saved value. |
 | Quest Item Sparkles | None besides the module switch. Changing it shows a reminder that the change takes effect after you log out and back in. |
 
@@ -59,7 +61,7 @@ DhoxarModules/
   DhoxarModules.toc
   Core/
     Core.lua      registry, saved variables, start/stop, /dhoxar
-    Util.lua      secret-value helpers, copyable text window
+    Util.lua      secret-value helpers, money and chat formats, copyable text window
     BuffReminder.lua  "missing buff" icon used by the Warlock, Priest and Mage modules
     ProcAlerts.lua    proc alert icons used by the Mage module
     SpellAlerts.lua   game-style glowing spell alerts around the character (Warrior, Mage)
@@ -83,6 +85,7 @@ DhoxarModules/
     LootRolls.lua
     Graphics.lua
     ChatToggle.lua
+    GoldTracker.lua
 ```
 
 Settings live in `DhoxarModulesDB.modules[<key>]`; warrior features in `DhoxarModulesDB.modules.Warrior.features[<key>]`. A warrior feature registers with `ns.Warrior:AddFeature({...})`, which takes the same fields and callbacks as a module.

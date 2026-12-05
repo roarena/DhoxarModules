@@ -665,7 +665,12 @@ local function CreateWindow()
     f:SetSize(WIDTH, VIEW_H + top + PAD * 2)
 
     -- Sidebar navigation.
-    local sidebar, navX, navW, navGap, textX
+    local sidebar, navX, navW, navGap, textX, sideW, sideTop, sideBottom
+    if classic then
+        sideW, sideTop, sideBottom = SIDEBAR_W - 10, top, 8
+    else
+        sideW, sideTop, sideBottom = SIDEBAR_W, HEADER_H, 1
+    end
     if classic then
         sidebar = W.Inset(f)
         sidebar:SetPoint("TOPLEFT", f, "TOPLEFT", 8, -top)
@@ -691,16 +696,56 @@ local function CreateWindow()
         navX, navW, navGap, textX = 0, SIDEBAR_W - 1, 0, 18
     end
 
-    local y = classic and 8 or 14
-    CreateNavItem(sidebar, OVERVIEW, "Overview", nil, y, navX, navW)
+    -- The items scroll above the hint at the bottom when they don't fit,
+    -- with a thin scrollbar on the right like the content area's.
+    local firstY = classic and 8 or 14
+    local navH = (VIEW_H + top + PAD * 2) - sideTop - sideBottom - (classic and 30 or 36)
+    local listH = firstY + NAV_H + 16 + 18 + #ns.moduleList * (NAV_H + navGap) + 6
+    local navMax = math.max(0, listH - navH)
+    if navMax > 0 then navW = navW - (SCROLLBAR_W + 6) end
+
+    local navScroll = CreateFrame("ScrollFrame", nil, sidebar)
+    navScroll:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 0, 0)
+    navScroll:SetSize(sideW, navH)
+    local navList = CreateFrame("Frame", nil, navScroll)
+    navList:SetSize(sideW, listH)
+    navScroll:SetScrollChild(navList)
+
+    local y = firstY
+    CreateNavItem(navList, OVERVIEW, "Overview", nil, y, navX, navW)
     y = y + NAV_H + 16
-    local section = W.Text(sidebar, "GameFontNormalSmall", C.muted)
-    section:SetPoint("TOPLEFT", sidebar, "TOPLEFT", textX, -y)
+    local section = W.Text(navList, "GameFontNormalSmall", C.muted)
+    section:SetPoint("TOPLEFT", navList, "TOPLEFT", textX, -y)
     section:SetText(classic and "Modules" or "MODULES")
     y = y + 18
     for _, module in ipairs(ns.moduleList) do
-        CreateNavItem(sidebar, module.key, module.title, module, y, navX, navW)
+        CreateNavItem(navList, module.key, module.title, module, y, navX, navW)
         y = y + NAV_H + navGap
+    end
+
+    if navMax > 0 then
+        local trackH = navH - 8
+        local navTrack = sidebar:CreateTexture(nil, "ARTWORK")
+        W.SetColor(navTrack, classic and C.track or C.control)
+        navTrack:SetSize(SCROLLBAR_W, trackH)
+        navTrack:SetPoint("TOPRIGHT", sidebar, "TOPRIGHT", -5, -4)
+        local navThumb = sidebar:CreateTexture(nil, "OVERLAY")
+        W.SetColor(navThumb, C.thumb)
+        navThumb:SetWidth(SCROLLBAR_W)
+        local thumbH = math.max(24, trackH * navH / listH)
+        navThumb:SetHeight(thumbH)
+        local function PlaceNavThumb()
+            local fraction = navScroll:GetVerticalScroll() / navMax
+            navThumb:ClearAllPoints()
+            navThumb:SetPoint("TOP", navTrack, "TOP", 0, -(trackH - thumbH) * fraction)
+        end
+        navScroll:EnableMouseWheel(true)
+        navScroll:SetScript("OnMouseWheel", function(self, delta)
+            local target = self:GetVerticalScroll() - delta * (NAV_H + navGap)
+            self:SetVerticalScroll(math.min(navMax, math.max(0, target)))
+            PlaceNavThumb()
+        end)
+        PlaceNavThumb()
     end
 
     local hint = W.Text(sidebar, "GameFontHighlightSmall", C.muted)

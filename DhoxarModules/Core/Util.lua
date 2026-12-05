@@ -75,6 +75,19 @@ function Util.ItemQualityColor(quality, link)
     return 1, 1, 1
 end
 
+-- "1g 20s 5c" with coin icons, for an amount in copper (sign ignored;
+-- zero parts left out, "0c" for nothing).
+local COIN = "|TInterface\\MoneyFrame\\UI-%sIcon:0:0:1:0|t"
+function Util.FormatMoney(copper)
+    copper = math.floor(math.abs(tonumber(copper) or 0))
+    local g, s, c = math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100
+    local parts = {}
+    if g > 0 then parts[#parts + 1] = g .. COIN:format("Gold") end
+    if s > 0 then parts[#parts + 1] = s .. COIN:format("Silver") end
+    if c > 0 or #parts == 0 then parts[#parts + 1] = c .. COIN:format("Copper") end
+    return table.concat(parts, " ")
+end
+
 ---------------------------------------------------------------------------
 -- Chat message patterns built from Blizzard's global format strings (e.g.
 -- LOOT_ROLL_WON = "%s won: %s"), so they work in every client language.
